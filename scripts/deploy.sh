@@ -23,6 +23,24 @@ if [[ ! "${PREVIOUS_TAG}" =~ ^(main|sha-[0-9a-f]{40})$ ]]; then
   exit 3
 fi
 
+# Actions passes its short-lived GHCR credentials over encrypted stdin.
+# Never persist them in root's Docker config or put them in process arguments.
+if IFS= read -r -t 5 registry_user; then
+  if [[ ! "${registry_user}" =~ ^[A-Za-z0-9-]+$ ]] \
+    || ! IFS= read -r -t 5 registry_token \
+    || [[ -z "${registry_token}" ]]; then
+    echo "Invalid registry credentials input" >&2
+    exit 4
+  fi
+
+  DOCKER_CONFIG="$(mktemp -d)"
+  export DOCKER_CONFIG
+  trap 'rm -rf -- "${DOCKER_CONFIG}"' EXIT
+  printf '%s' "${registry_token}" \
+    | docker login ghcr.io --username "${registry_user}" --password-stdin
+  unset registry_token
+fi
+
 echo "Creating pre-deploy backup"
 systemctl start black-swan-backup.service
 
@@ -36,7 +54,7 @@ rollback() {
     "s/^IMAGE_TAG=.*/IMAGE_TAG=${PREVIOUS_TAG}/" \
     "${ENV_FILE}"
 
-  docker compose up -d --no-deps "${SERVICE}" || true
+  docker compose up -d --no-deps --pull never "${SERVICE}" || true
 
   exit "${exit_code}"
 }
